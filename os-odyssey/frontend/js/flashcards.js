@@ -38,14 +38,15 @@
     decks: document.getElementById('flashcardDecks'),
     studio: document.getElementById('flashcardStudio'),
 
-    // Tools bar tags
+    // Tools bar tags & dashboard study cards
     toolUploadPdf: document.getElementById('toolUploadPdf'),
-    toolFlashcards: document.getElementById('toolFlashcards'),
-    toolQuiz: document.getElementById('toolQuiz'),
     toolMetaText: document.getElementById('toolMetaText'),
+    dashMakeFlashcards: document.getElementById('dashMakeFlashcards'),
+    dashMakeQuiz: document.getElementById('dashMakeQuiz'),
 
     // Dashboard Saved Sets Section
     savedSetsSection: document.getElementById('homeSavedSets'),
+    savedSetsFilters: document.getElementById('savedSetsFilters'),
     savedSetsGrid: document.getElementById('savedSetsGrid'),
     savedSetsCount: document.getElementById('savedSetsCount'),
 
@@ -60,18 +61,6 @@
     chatSourceMeta: document.getElementById('pdfChatSourceMeta'),
     chatSourceIcon: document.getElementById('pdfChatSourceIcon'),
     chatMessages: document.getElementById('pdfChatMessages'),
-    chatActivity: document.getElementById('pdfChatActivity'),
-    chatActivityLabel: document.getElementById('pdfChatActivityLabel'),
-    chatChoices: document.getElementById('pdfChatChoices'),
-    makeFlashcards: document.getElementById('pdfMakeFlashcards'),
-    makeQuiz: document.getElementById('pdfMakeQuiz'),
-    topicPicker: document.getElementById('pdfChatTopicPicker'),
-    topicTitle: document.getElementById('pdfChatTopicTitle'),
-    topicBackBtn: document.getElementById('pdfChatTopicBackBtn'),
-    topicChips: document.getElementById('pdfChatTopicChips'),
-    topicCustomBox: document.getElementById('pdfChatCustomBox'),
-    topicCustomInput: document.getElementById('pdfChatCustomInput'),
-    topicCustomBtn: document.getElementById('pdfChatCustomBtn'),
     chatForm: document.getElementById('pdfChatForm'),
     chatAttachBtn: document.getElementById('pdfChatAttachBtn'),
     chatInput: document.getElementById('pdfChatInput'),
@@ -83,7 +72,8 @@
   let pdfText = '';
   let chatHistory = [];
   let requestBusy = false;
-  let currentChatMode = 'general'; // 'general' | 'flashcards' | 'quiz' | 'pdf'
+  let activeSavedFilter = 'all'; // 'all' | 'flashcards' | 'quiz'
+  let pendingStudyType = null; // 'flashcards' | 'quiz' | null
 
   /* ──────────────────────────────────────────────────────────────────────────
      1. STORAGE LAYER (Permanent User Dashboard Storage & Supabase Sync)
@@ -218,22 +208,47 @@
     }
   }
 
+  function hydrateSavedSetsFromSession(session) {
+    const userId = session?.user?.id;
+    if (!userId) return;
+    const key = getStorageKey(userId);
+    if (localStorage.getItem(key) !== null) return;
+    const cloudSets = session?.user?.user_metadata?.saved_study_sets;
+    if (Array.isArray(cloudSets) && cloudSets.length) {
+      localStorage.setItem(key, JSON.stringify(cloudSets.slice(0, MAX_SAVED_SETS)));
+    }
+  }
+
   function renderSavedSets(userId) {
     if (!els.savedSetsGrid) return;
 
-    const sets = loadSavedSets(userId);
+    const allSets = loadSavedSets(userId);
+    const sets = activeSavedFilter === 'all'
+      ? allSets
+      : allSets.filter(item => item.type === activeSavedFilter);
 
     if (els.savedSetsCount) {
       els.savedSetsCount.hidden = false;
-      els.savedSetsCount.textContent = `${sets.length} ${sets.length === 1 ? 'set' : 'sets'}`;
+      const countLabel = activeSavedFilter === 'all'
+        ? `${allSets.length} ${allSets.length === 1 ? 'set' : 'sets'}`
+        : `${sets.length} of ${allSets.length} ${allSets.length === 1 ? 'set' : 'sets'}`;
+      els.savedSetsCount.textContent = countLabel;
     }
 
     if (!sets.length) {
+      const emptyTitle = activeSavedFilter === 'flashcards'
+        ? 'No saved flashcard decks yet'
+        : activeSavedFilter === 'quiz'
+          ? 'No saved quizzes yet'
+          : 'No saved study sets yet';
+      const emptyCopy = allSets.length
+        ? 'Generate one from a PDF, pasted notes, or any topic using Pengu AI above!'
+        : 'Attach a PDF or paste study notes in Pengu AI and ask for flashcards or a quiz. Every generated deck or quiz is saved here by type so you can study or remove it anytime.';
       els.savedSetsGrid.innerHTML = `
         <div class="home-saved-sets__empty">
           <span class="home-saved-sets__empty-icon" aria-hidden="true">🐧</span>
-          <strong>No saved study sets yet</strong>
-          <p>Ask Pengu a question above, or create flashcards and quizzes on any OS topic. Your study sets sit permanently here so you can review them anytime!</p>
+          <strong>${emptyTitle}</strong>
+          <p>${emptyCopy}</p>
         </div>
       `;
       return;
@@ -269,7 +284,9 @@
       meta.className = 'home-saved-set__meta';
       const sourceDisplay = item.sourceType === 'pdf'
         ? `📄 PDF: ${item.sourceName || 'Document'}`
-        : `✦ Topic: ${item.sourceName || item.title}`;
+        : item.sourceType === 'text'
+          ? `📝 Text notes: ${item.sourceName || item.title}`
+          : `✦ Topic: ${item.sourceName || item.title}`;
       meta.textContent = sourceDisplay;
 
       const actions = document.createElement('div');
@@ -829,7 +846,7 @@
   };
 
   /* ──────────────────────────────────────────────────────────────────────────
-     3. INTELLIGENT AI KNOWLEDGE RESPONSE FALLBACK & INSTANT MATH SOLVER
+     3. INSTANT MATH SOLVER (OFFLINE FALLBACK ONLY)
      ────────────────────────────────────────────────────────────────────────── */
 
   function solveMathQuery(query) {
@@ -897,240 +914,6 @@
     return null;
   }
 
-  function getLocalKnowledgeReply(query) {
-    const raw = (query || '').trim();
-    const q = raw.toLowerCase();
-
-    // 1. Instant Math Check (e.g. "what is the answer for 1+1?", "25 * 4", "sqrt(144)")
-    const mathAns = solveMathQuery(raw);
-    if (mathAns) return mathAns;
-
-    // 2. Greetings
-    if (/^(hi|hello|hey|greetings|good\s*(morning|afternoon|evening)|yo|sup)\b/i.test(q)) {
-      return `### Hello! I am Pengu, your AI Study Companion 🐧
-
-I'm your all-around assistant ready to explore any subject:
-- **Ask Any Question**: Mathematics, physics, natural sciences, history, coding, or everyday questions.
-- **Memorize**: Click the button below to generate active-recall flashcards on any topic or from an attached PDF!
-- **Challenge**: Click the button below to test yourself with an interactive quiz!
-
-What would you like to explore today?`;
-    }
-
-    // 3. Identity & Capabilities
-    if (/who are you|what are you|what can you do|help me/i.test(q)) {
-      return `### I am Pengu, your AI Study Companion 🐧
-
-I'm designed to help learners understand, explore, and master concepts across any discipline.
-
-**Key Capabilities:**
-- **Answer Any Question**: Mathematics, natural sciences, history, literature, computer science, and engineering.
-- **Instant Math Solver**: Immediate arithmetic calculations, formula evaluation, and step-by-step logic.
-- **Flashcards (Memorize)**: Turn any custom topic or attached PDF into an active-recall flashcard deck.
-- **Practice Quizzes (Challenge)**: Create interactive multiple-choice quizzes to test your mastery.
-- **Permanent Dashboard Storage**: Every generated study set is saved permanently to your dashboard so you never lose your progress!`;
-    }
-
-    // 4. Physics & Natural Sciences
-    if (q.includes('physics') || q.includes('gravity') || q.includes('newton') || q.includes('quantum') || q.includes('thermodynamics') || q.includes('relativity') || q.includes('electromagnet')) {
-      return `### What is Physics?
-
-**Physics** is the fundamental natural science that studies **matter**, **energy**, **space**, and **time**, and the fundamental forces that govern the physical universe.
-
-#### The Core Pillars of Physics:
-1. **Classical Mechanics (Newtonian Physics)**:
-   - Examines the motion of macroscopic bodies under the influence of forces.
-   - Core principle: Newton's Second Law (\`F = ma\` — Force equals mass times acceleration).
-   - Covers concepts such as inertia, momentum, kinetic and potential energy, gravitation, and torque.
-
-2. **Thermodynamics & Statistical Mechanics**:
-   - Deals with heat, work, temperature, and statistical behaviors of large ensembles of atoms and molecules.
-   - The Laws of Thermodynamics govern energy conservation and the inevitable increase of **entropy** in closed systems.
-
-3. **Electromagnetism**:
-   - The study of electric charges, magnetic fields, and electromagnetic radiation (light, radio, gamma rays).
-   - Unified by **Maxwell's Equations**, which show that electricity and magnetism are two facets of a single fundamental interaction.
-
-4. **Quantum Mechanics**:
-   - Explores the microscopic realm of atoms, electrons, and photons where classical physics breaks down.
-   - Core ideas: **Wave-particle duality**, discrete energy packets (quanta), and Heisenberg's **Uncertainty Principle**.
-
-5. **Relativity (Einsteinian Physics)**:
-   - **Special Relativity**: Establishes that the laws of physics and the speed of light (\`c\`) are identical for all inertial observers, yielding mass-energy equivalence (\`E = mc²\`).
-   - **General Relativity**: Replaces gravitational force with the geometric curvature of 4D **spacetime** caused by mass.
-
-*Tip: Click **Memorize** below to generate flashcards on Physics, or **Challenge** for a practice quiz!*`;
-    }
-
-    // 5. Biology & Life Sciences
-    if (q.includes('biology') || q.includes('photosynthesis') || q.includes('dna') || q.includes('rna') || q.includes('evolution') || q.includes('genetics') || q.includes('cell ')) {
-      return `### Fundamentals of Biology
-
-**Biology** is the scientific study of **life** and living organisms, including their physical structure, molecular mechanisms, physiological processes, and evolutionary development.
-
-#### Major Biological Pillars:
-1. **Cell Theory**: The cell is the basic structural and functional unit of all living organisms. All cells arise from pre-existing cells.
-2. **Molecular Genetics (DNA & RNA)**: Genetic instructions are encoded in DNA using four nucleotide bases (A, T, C, G). Transcription and translation convert DNA instructions into functional proteins.
-3. **Evolution by Natural Selection**: Formulated by Charles Darwin, evolutionary theory explains biological diversity through differential survival and reproduction of organisms with advantageous traits.
-4. **Energy Transformation (Photosynthesis & Respiration)**:
-   - **Photosynthesis**: Autotrophs convert light energy, water, and CO₂ into glucose and oxygen (\`6CO₂ + 6H₂O + light → C₆H₁₂O₆ + 6O₂\`).
-   - **Cellular Respiration**: Organisms metabolize glucose in mitochondria to produce ATP, powering cellular activity.
-5. **Homeostasis**: The maintenance of stable internal physiological conditions despite fluctuating external environments.
-
-*Tip: Select **Memorize** below to create flashcards on Biology, or **Challenge** for an interactive quiz!*`;
-    }
-
-    // 6. Chemistry
-    if (q.includes('chemistry') || q.includes('atom') || q.includes('molecule') || q.includes('periodic table') || q.includes('chemical reaction') || q.includes('acid') || q.includes('base')) {
-      return `### Fundamentals of Chemistry
-
-**Chemistry** is the science of **matter**—its properties, composition, structure, and the transformations it undergoes during chemical reactions.
-
-#### Core Foundations:
-1. **Atomic Structure**: Atoms consist of a nucleus of protons and neutrons surrounded by electrons in quantized orbitals.
-2. **The Periodic Table**: Elements are arranged by increasing atomic number (\`Z\`), showing recurring trends in electronegativity, ionization energy, and atomic radius.
-3. **Chemical Bonding**:
-   - **Covalent**: Sharing of electron pairs between nonmetals.
-   - **Ionic**: Electrostatic attraction between oppositely charged ions.
-   - **Metallic**: Delocalized electron sea holding metal cations together.
-4. **Conservation of Mass**: Mass is conserved in chemical reactions; atoms rearrange by breaking and forming bonds.
-5. **Thermodynamics & Kinetics**: Reactions depend on enthalpy (\`ΔH\`), entropy (\`ΔS\`), Gibbs free energy (\`ΔG = ΔH - TΔS\`), and activation energy.
-
-*Tip: Click **Memorize** below to generate flashcards on Chemistry, or **Challenge** for a quiz!*`;
-    }
-
-    // 7. General Mathematics & Calculus
-    if (q.includes('calculus') || q.includes('derivative') || q.includes('integral') || q.includes('linear algebra') || q.includes('matrix') || q.includes('discrete math') || q.includes('algebra')) {
-      return `### Mathematics in Science & Computation
-
-Mathematics provides the formal language, rigorous logic, and quantitative models that drive scientific discovery and engineering.
-
-#### Essential Branches:
-- **Calculus**: The study of continuous change.
-  - **Derivatives**: Measure instantaneous rates of change (slopes, velocities, gradients in machine learning).
-  - **Integrals**: Accumulate continuous quantities over intervals (areas, volumes, probability distributions).
-- **Linear Algebra**: The study of vectors, vector spaces, and linear transformations (matrices). It is the computational foundation of 3D computer graphics, machine learning backpropagation, and quantum states.
-- **Probability & Statistics**: Modeling uncertainty, quantifying risk, hypothesis testing, and inferring patterns from empirical data.
-- **Discrete Mathematics**: The language of computation—including set theory, graph theory, combinatorics, Boolean logic, and recurrence relations.
-
-*Tip: Click **Memorize** below to generate flashcards on Mathematics, or **Challenge** for a quiz!*`;
-    }
-
-    // 8. General Computer Science, Programming & Algorithms
-    if (q.includes('algorithm') || q.includes('data structure') || q.includes('binary search') || q.includes('sorting') || q.includes('recursion') || q.includes('big o') || q.includes('python') || q.includes('javascript')) {
-      return `### Computer Science & Programming Fundamentals
-
-Computer science is the study of computation, algorithmic problem solving, software engineering, and digital systems.
-
-#### Core Concepts:
-- **Asymptotic Analysis (Big-O Notation)**: Measures the time or space growth rate of an algorithm as input size \`N\` grows:
-  - \`O(1)\`: Constant time (hash table lookup).
-  - \`O(log N)\`: Logarithmic time (binary search).
-  - \`O(N)\`: Linear time (single loop scan).
-  - \`O(N log N)\`: Linearithmic time (merge sort, quicksort average).
-  - \`O(N²)\`: Quadratic time (nested comparison loops).
-- **Fundamental Data Structures**:
-  - **Arrays & Linked Lists**: Sequential collections with trade-offs in index speed vs insertion flexibility.
-  - **Stacks (LIFO) & Queues (FIFO)**: Vital for call execution stacks and task scheduling queues.
-  - **Trees & Binary Search Trees (BST)**: Hierarchical data organization with logarithmic search and retrieval.
-  - **Hash Tables**: Key-value mappings offering average \`O(1)\` operations using hash functions and collision resolution.
-
-*Tip: Click **Memorize** below to generate flashcards on Algorithms, or **Challenge** for a quiz!*`;
-    }
-
-    // 9. History & Humanities
-    if (q.includes('history') || q.includes('world war') || q.includes('civilization') || q.includes('revolution') || q.includes('einstein') || q.includes('philosophy')) {
-      return `### Historical & Philosophical Inquiry
-
-Understanding history and philosophical inquiry provides critical context for human civilization, scientific discovery, and social structures.
-
-#### Key Perspectives:
-- **Historical Analysis**: Examines primary sources, systemic causes, and consequences of transformative events such as the Agricultural, Scientific, and Industrial Revolutions.
-- **Scientific Milestones**: Thinkers like Isaac Newton, Ada Lovelace, and Albert Einstein revolutionized our understanding of the physical universe and computation.
-- **Critical Inquiry**: Philosophy, logic, and ethics explore foundational questions of knowledge (epistemology), reason, and morality.
-
-*Tip: Click **Memorize** below to create flashcards on History, or **Challenge** for a quiz!*`;
-    }
-
-    // 10. Operating Systems (when explicitly asked)
-    if (q.includes('scheduling') || q.includes('round robin') || q.includes('fcfs') || q.includes('sjf') || q.includes('mlfq')) {
-      return `### CPU Scheduling in Operating Systems
-
-CPU scheduling determines which process in the **Ready Queue** is allocated the CPU when the currently running process yields or is preempted.
-
-#### Key Scheduling Algorithms:
-1. **First-Come, First-Served (FCFS)**: Non-preemptive. Simple FIFO queue. Suffers from the **Convoy Effect**, where short I/O processes wait behind a long CPU-bound job.
-2. **Shortest Job First (SJF)**: Optimal for minimizing average waiting time. Hard to implement because the upcoming CPU burst length must be estimated.
-3. **Round Robin (RR)**: Preemptive. Each process gets a **time quantum** (typically 10-100ms). If it doesn't finish, it is rotated to the back of the queue. Ideal for interactive systems.
-4. **Priority Scheduling**: Processes have priority levels. Can suffer from **Starvation** (indefinite blocking), which is solved using **Aging** (increasing priority over time).
-5. **Multilevel Feedback Queue (MLFQ)**: Uses multiple queues with differing priorities and quantums. Demotes CPU-heavy processes and promotes I/O-heavy ones dynamically.
-
-*Tip: Click **Memorize** below to generate 10 flashcards on CPU Scheduling, or **Challenge** to test yourself with a 10-question quiz!*`;
-    }
-
-    if (q.includes('virtual memory') || q.includes('paging') || q.includes('page fault') || q.includes('tlb') || q.includes('lru') || q.includes('thrashing') || q.includes('fragmentation')) {
-      return `### Virtual Memory & Paging Architecture
-
-Virtual memory decouples the programmer's logical address space from physical RAM, allowing systems to run applications that exceed physical memory capacity.
-
-#### Core Mechanisms:
-- **Paging**: Physical memory is split into fixed-size **Frames**, and logical memory is split into identical-size **Pages**.
-- **Page Table**: Translates logical addresses (Page Number + Offset) to physical frames.
-- **Translation Lookaside Buffer (TLB)**: High-speed hardware cache in the CPU that caches recent translations.
-- **Page Fault**: When a process references a page with an invalid bit (not in RAM), the MMU traps to the OS kernel to load it from disk.
-- **Page Replacement**:
-  - **FIFO**: Simple, but subject to *Belady's Anomaly*.
-  - **LRU (Least Recently Used)**: Evicts the page unused for the longest time; great approximation of optimal.
-  - **Clock (Second Chance)**: Efficient circular FIFO with reference bits.
-- **Thrashing**: Occurs when total working sets exceed physical RAM, causing constant swapping and near-zero CPU throughput.
-
-*Tip: Select **Memorize** to create flashcards on Virtual Memory, or **Challenge** for an interactive quiz!*`;
-    }
-
-    if (q.includes('deadlock') || q.includes('mutex') || q.includes('semaphore') || q.includes('race condition') || q.includes('critical section') || q.includes('concurrency') || q.includes('banker')) {
-      return `### Concurrency, Synchronization & Deadlocks
-
-In multiprogramming environments, concurrent threads and processes accessing shared variables can cause **Race Conditions** unless coordinated properly.
-
-#### Critical Section Problem:
-A valid solution must satisfy:
-1. **Mutual Exclusion**: Only one process executes in its critical section at a time.
-2. **Progress**: If no process is in the section, the decision cannot be postponed indefinitely.
-3. **Bounded Waiting**: There is a bound on the number of times others can enter before a waiting process is granted access.
-
-#### Synchronization Primitives:
-- **Mutex**: A binary locking mechanism with ownership (only the thread that locked it can unlock it).
-- **Counting Semaphore**: Maintains an integer counter of available resource permits with atomic \`wait()\` (P) and \`signal()\` (V) operations.
-
-#### Deadlocks & Coffman Conditions:
-Deadlock occurs when processes wait forever for resources held by each other. All 4 conditions must hold:
-1. **Mutual Exclusion**
-2. **Hold and Wait**
-3. **No Preemption**
-4. **Circular Wait**
-
-*Tip: Click **Memorize** below for flashcards on Concurrency & Deadlocks!*`;
-    }
-
-    // 11. Universal Intelligent Explainer for ANY Custom Query
-    const cleanTopic = raw.replace(/^(what is the answer for|what is the answer to|what is|what are|define|explain|tell me about|how does|how do|who was|who is)\s+/i, '').replace(/[?.]+$/, '').trim();
-    const titleCaseTopic = cleanTopic ? (cleanTopic.charAt(0).toUpperCase() + cleanTopic.slice(1)) : 'This Topic';
-
-    return `### Exploring "${titleCaseTopic}"
-
-Here is an educational overview of **${titleCaseTopic}**:
-
-#### Core Principles & Insights:
-- **Overview**: ${titleCaseTopic} encompasses the foundational definitions, concepts, and mechanisms that define this subject.
-- **Why It Matters**: Understanding ${titleCaseTopic} provides valuable insight into related problems, theoretical models, and real-world applications.
-- **Key Takeaways**: Focus on fundamental principles, relationships with neighboring ideas, and practical examples.
-
-#### Next Steps with Pengu:
-- Click **Memorize** below to generate an active-recall flashcard deck for **${titleCaseTopic}**!
-- Click **Challenge** below to generate an interactive quiz testing your knowledge on **${titleCaseTopic}**!
-- Or ask me a specific follow-up question to dive deeper into any aspect!`;
-  }
-
   /* ──────────────────────────────────────────────────────────────────────────
      4. COMPOSER & FILE MANAGEMENT
      ────────────────────────────────────────────────────────────────────────── */
@@ -1196,18 +979,14 @@ Here is an educational overview of **${titleCaseTopic}**:
 
     // If chat modal is open, dynamically update title, status, and source pill
     if (els.chatOverlay && !els.chatOverlay.hidden) {
-      currentChatMode = 'pdf';
       if (els.chatTitle) els.chatTitle.textContent = prettyFileName(file.name);
       if (els.chatStatus) els.chatStatus.innerHTML = '<i></i> Attached • Ready to study';
       if (els.chatSource) els.chatSource.hidden = false;
       if (els.chatSourceName) els.chatSourceName.textContent = file.name;
-      if (els.chatSourceMeta) els.chatSourceMeta.textContent = 'PDF attached · Ask questions or create study sets';
+      if (els.chatSourceMeta) els.chatSourceMeta.textContent = 'PDF attached · Ask questions or request flashcards/quiz';
       if (els.chatSourceIcon) els.chatSourceIcon.textContent = '📄';
-      if (els.chatInput) els.chatInput.placeholder = `Ask Pengu about “${prettyFileName(file.name)}”…`;
-      addChatMessage('assistant', `📄 **Attached:** “${file.name}”! You can ask me questions about this document, or select **Memorize** / **Challenge** to generate flashcards and quizzes from it.`);
-      if (els.topicPicker && !els.topicPicker.hidden) {
-        showTopicSelector(currentChatMode === 'general' ? 'flashcards' : currentChatMode);
-      }
+      if (els.chatInput) els.chatInput.placeholder = `Ask Pengu or say “generate flashcards from this PDF”…`;
+      addChatMessage('assistant', `📄 **Attached:** “${file.name}”! You can ask me questions about this document, or tell me to **generate flashcards** or a **quiz** from it.`);
     }
 
     return true;
@@ -1298,8 +1077,9 @@ Here is an educational overview of **${titleCaseTopic}**:
     // Bullet lists
     text = text.replace(/^\s*[-*]\s+(.*$)/gim, '<li>$1</li>');
     text = text.replace(/(<li>.*<\/li>)/gims, '<ul style="margin:6px 0;padding-left:20px;">$1</ul>');
-    // Paragraph line breaks
-    text = text.replace(/\n\n/g, '<br/><br/>');
+    // Paragraph & line breaks
+    text = text.replace(/\n\n+/g, '<br/><br/>');
+    text = text.replace(/\n/g, '<br/>');
     return text;
   }
 
@@ -1324,90 +1104,7 @@ Here is an educational overview of **${titleCaseTopic}**:
     els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
   }
 
-  function showTopicSelector(mode) {
-    if (!els.topicPicker || !els.topicChips) return;
-    currentChatMode = mode;
-    els.chatChoices.hidden = true;
-    els.topicPicker.hidden = false;
-
-    if (els.topicTitle) {
-      els.topicTitle.textContent = mode === 'flashcards'
-        ? 'Choose a topic or generate from your PDF:'
-        : 'Choose a topic or quiz from your PDF:';
-    }
-
-    els.topicChips.replaceChildren();
-
-    // 1. If a PDF is attached, provide a prominent primary chip for it
-    if (selectedFile) {
-      const pdfBtn = document.createElement('button');
-      pdfBtn.type = 'button';
-      pdfBtn.className = 'pdf-chat__topic-chip pdf-chat__topic-chip--primary';
-      pdfBtn.innerHTML = `📄 <strong>Use Attached PDF:</strong> “${prettyFileName(selectedFile.name)}”`;
-      pdfBtn.addEventListener('click', () => {
-        if (mode === 'flashcards') {
-          generateDeckFromPdf();
-        } else {
-          generateQuizFromPdf();
-        }
-      });
-      els.topicChips.appendChild(pdfBtn);
-    } else {
-      // If no PDF attached, provide an upload button chip
-      const uploadBtn = document.createElement('button');
-      uploadBtn.type = 'button';
-      uploadBtn.className = 'pdf-chat__topic-chip pdf-chat__topic-chip--primary';
-      uploadBtn.innerHTML = `📎 <strong>Attach PDF or Notes</strong>`;
-      uploadBtn.addEventListener('click', () => {
-        if (els.fileInput) els.fileInput.click();
-      });
-      els.topicChips.appendChild(uploadBtn);
-    }
-
-    // 2. Render curated subject chips across disciplines
-    const topicKeys = Object.keys(CORE_TOPICS);
-    topicKeys.forEach(key => {
-      const topicData = CORE_TOPICS[key];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pdf-chat__topic-chip';
-      btn.textContent = topicData.name;
-      btn.addEventListener('click', () => {
-        if (mode === 'flashcards') {
-          generateFlashcardsForTopic(key, topicData.name);
-        } else {
-          generateQuizForTopic(key, topicData.name);
-        }
-      });
-      els.topicChips.appendChild(btn);
-    });
-
-    // 3. Clear and focus the custom topic input box
-    if (els.topicCustomInput) {
-      els.topicCustomInput.value = '';
-      els.topicCustomInput.placeholder = mode === 'flashcards'
-        ? 'Or type ANY custom topic (e.g. World War II, Photosynthesis, Calculus)...'
-        : 'Or type ANY topic for your quiz (e.g. Quantum Physics, French Revolution)...';
-    }
-  }
-
-  function hideTopicSelector() {
-    currentChatMode = selectedFile ? 'pdf' : 'general';
-    if (els.topicPicker) els.topicPicker.hidden = true;
-    if (els.chatChoices) els.chatChoices.hidden = false;
-  }
-
-  function handleCustomTopicSubmit() {
-    const customTopic = els.topicCustomInput?.value?.trim();
-    if (!customTopic) return;
-    if (currentChatMode === 'flashcards') {
-      generateFlashcardsForTopic(null, customTopic);
-    } else {
-      generateQuizForTopic(null, customTopic);
-    }
-  }
-
-  async function openChatModal(initialPrompt = '') {
+  async function openChatModal(initialPrompt = '', options = {}) {
     if (requestBusy) return;
 
     if (!els.chatOverlay) return;
@@ -1416,35 +1113,54 @@ Here is an educational overview of **${titleCaseTopic}**:
 
     // Setup header & source pill based on whether a PDF is attached
     if (selectedFile) {
-      currentChatMode = 'pdf';
       if (els.chatTitle) els.chatTitle.textContent = prettyFileName(selectedFile.name);
       if (els.chatStatus) els.chatStatus.innerHTML = '<i></i> Attached • Ready to study';
       if (els.chatSource) els.chatSource.hidden = false;
       if (els.chatSourceName) els.chatSourceName.textContent = selectedFile.name;
-      if (els.chatSourceMeta) els.chatSourceMeta.textContent = 'PDF attached · Ask questions or create study sets';
+      if (els.chatSourceMeta) els.chatSourceMeta.textContent = 'PDF attached · Ask questions or request flashcards/quiz';
       if (els.chatSourceIcon) els.chatSourceIcon.textContent = '📄';
-      if (els.chatInput) els.chatInput.placeholder = `Ask Pengu about “${prettyFileName(selectedFile.name)}”…`;
+      if (els.chatInput) els.chatInput.placeholder = `Ask Pengu or say “generate flashcards from this PDF”…`;
     } else {
-      currentChatMode = 'general';
       if (els.chatTitle) els.chatTitle.textContent = 'Pengu AI • Odyssey Study Companion';
-      if (els.chatStatus) els.chatStatus.innerHTML = '<i></i> Online • Omnipotent AI Companion';
+      if (els.chatStatus) els.chatStatus.innerHTML = '<i></i> Online • AI Study Companion';
       if (els.chatSource) els.chatSource.hidden = false;
       if (els.chatSourceName) els.chatSourceName.textContent = 'Pengu AI Companion';
-      if (els.chatSourceMeta) els.chatSourceMeta.textContent = 'Ask anything or generate flashcards & quizzes';
+      if (els.chatSourceMeta) els.chatSourceMeta.textContent = 'Ask anything, paste notes, or upload a PDF for flashcards & quizzes';
       if (els.chatSourceIcon) els.chatSourceIcon.textContent = '✦';
-      if (els.chatInput) els.chatInput.placeholder = 'Ask Pengu anything (math, science, history, coding, or any question)…';
+      if (els.chatInput) els.chatInput.placeholder = 'Ask Pengu anything, or say “generate flashcards from this”…';
     }
 
-    hideTopicSelector();
     setChatNotice('');
 
     // If initial open without messages, add greeting
     if (!els.chatMessages.children.length) {
       if (selectedFile) {
-        addChatMessage('assistant', `I’ve got “${prettyFileName(selectedFile.name)}” open! I can help you unpack the ideas, make flashcards, or build a quiz. What would you like to focus on?`);
+        addChatMessage('assistant', `I’ve got “${prettyFileName(selectedFile.name)}” open! Ask me anything about it, or tell me to **generate flashcards** or a **quiz** from this document.`);
       } else {
-        addChatMessage('assistant', `Hello! I'm Pengu, your AI study companion! Ask me anything—general knowledge, mathematics, science, history, coding, or any question you have—or create active-recall flashcards and challenge quizzes below!`);
+        addChatMessage('assistant', `Hello! I'm Pengu, your AI study companion. Ask me any question, paste your notes, or attach a PDF with **📎** and ask me to **generate flashcards** or a **quiz**—everything you generate will be saved automatically to your dashboard.`);
       }
+    }
+
+    if (options.forcedStudyType) {
+      pendingStudyType = options.forcedStudyType;
+      if (initialPrompt && initialPrompt.trim()) {
+        const promptText = initialPrompt.trim();
+        pendingStudyType = null;
+        await generateStudySet({ type: options.forcedStudyType, query: promptText });
+        return;
+      }
+      if (selectedFile) {
+        pendingStudyType = null;
+        await generateStudySet({
+          type: options.forcedStudyType,
+          query: `Generate ${options.forcedStudyType === 'quiz' ? 'a quiz' : 'flashcards'} from ${prettyFileName(selectedFile.name)}`,
+        });
+        return;
+      }
+      const typeLabel = options.forcedStudyType === 'quiz' ? 'quiz' : 'flashcard deck';
+      addChatMessage('assistant', `Ready to build a **${typeLabel}**! Attach a PDF with **📎**, paste your study text, or type any topic below.`);
+      setTimeout(() => els.chatInput?.focus(), 80);
+      return;
     }
 
     // If an initial question was typed into the dashboard input bar
@@ -1456,14 +1172,289 @@ Here is an educational overview of **${titleCaseTopic}**:
   }
 
   function closeChatModal() {
+    pendingStudyType = null;
     if (els.chatOverlay) els.chatOverlay.hidden = true;
     document.body.classList.remove('pdf-chat-open');
     setChatNotice('');
   }
 
   /* ──────────────────────────────────────────────────────────────────────────
-     6. CHATBOT QUERY PROCESSING (Instant Math + Backend + Omnipotent Fallback)
+     6. CHATBOT QUERY PROCESSING & STUDY INTENT DETECTION
      ────────────────────────────────────────────────────────────────────────── */
+
+  function extractRequestedCount(query, defaultCount, minCount, maxCount) {
+    const match = (query || '').match(/\b(\d{1,2})\s*(?:quiz\s+)?(?:flash\s*cards?|cards?|questions?|items?|qs?)\b/i);
+    if (!match) return defaultCount;
+    const n = parseInt(match[1], 10);
+    if (Number.isNaN(n)) return defaultCount;
+    return Math.min(Math.max(n, minCount), maxCount);
+  }
+
+  function detectStudyIntent(query) {
+    const text = (query || '').trim();
+    if (!text) return null;
+
+    if (pendingStudyType) {
+      const chosen = pendingStudyType;
+      pendingStudyType = null;
+      return {
+        type: chosen,
+        count: extractRequestedCount(text, chosen === 'quiz' ? 10 : 12, chosen === 'quiz' ? 4 : 6, 20),
+      };
+    }
+
+    const isQuestionAboutConcept = /^(what is|what's|what are|why is|how do|how does|define|difference between)\b/i.test(text);
+    const hasActionVerb = /\b(generate|create|make|build|give\s+me|turn\b.*\binto|convert\b.*\binto|prepare|produce|write|craft)\b/i.test(text);
+    const mentionsFlashcards = /\b(flash\s*cards?|study\s*deck)\b/i.test(text);
+    const mentionsQuiz = /\b(quiz|quizzes|practice\s*test|multiple[\s-]choice\s*test)\b/i.test(text);
+
+    if (isQuestionAboutConcept && !hasActionVerb) return null;
+
+    if (mentionsFlashcards && (hasActionVerb || /^(flash\s*cards?)\b/i.test(text))) {
+      return {
+        type: 'flashcards',
+        count: extractRequestedCount(text, 12, 6, 20),
+      };
+    }
+
+    if (mentionsQuiz && (hasActionVerb || /^(quiz\s+me|quiz)\b/i.test(text))) {
+      return {
+        type: 'quiz',
+        count: extractRequestedCount(text, 10, 4, 20),
+      };
+    }
+
+    return null;
+  }
+
+  function stripStudyCommandPrefix(query) {
+    return (query || '')
+      .replace(/^(please\s+)?(generate|create|make|build|give|prepare|produce|write|craft)(\s+me)?(\s+(a|an|some|\d{1,2}))?\s+(new\s+)?(active[\s-]recall\s+)?(flash\s*cards?|study\s*deck|quiz|quizzes|practice\s*test)(\s+(from|using|with|based\s+on|about|on|for|of))?\s*/i, '')
+      .replace(/^(this\s+(info|information|text|notes|pdf|document|file)|these\s+notes|the\s+attached\s+(pdf|file|document)|above)\s*[:\-–]?\s*/i, '')
+      .trim();
+  }
+
+  function deriveShortTitle(rawText, fallback) {
+    const cleaned = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!cleaned) return fallback;
+    const firstLine = cleaned.split(/[.!?\n]/)[0].trim();
+    if (firstLine.length <= 64) return firstLine;
+    return `${firstLine.slice(0, 61).trim()}…`;
+  }
+
+  function findCuratedTopicFallback(topicText, type) {
+    const lower = (topicText || '').toLowerCase();
+    for (const key of Object.keys(CORE_TOPICS)) {
+      const topicObj = CORE_TOPICS[key];
+      const nameLower = topicObj.name.toLowerCase();
+      if (lower.includes(nameLower) || nameLower.includes(lower)) {
+        return type === 'quiz' ? topicObj.quiz : topicObj.flashcards;
+      }
+    }
+    return null;
+  }
+
+  async function generateStudySet({ type, query, count }) {
+    const isQuiz = type === 'quiz';
+    const itemCount = count || (isQuiz ? 10 : 12);
+
+    requestBusy = true;
+    if (els.dashMakeFlashcards) els.dashMakeFlashcards.disabled = true;
+    if (els.dashMakeQuiz) els.dashMakeQuiz.disabled = true;
+    setChatNotice(
+      selectedFile
+        ? `Pengu is reading “${prettyFileName(selectedFile.name)}” to create your ${isQuiz ? 'quiz' : 'flashcards'}…`
+        : `Pengu is generating your ${isQuiz ? 'quiz' : 'flashcard deck'}…`,
+      'progress'
+    );
+
+    const coldStartTimer = setTimeout(() => {
+      if (requestBusy) {
+        setChatNotice('Still generating… Pengu AI server may be waking up, please wait.', 'progress');
+      }
+    }, 6000);
+
+    try {
+      const session = await getSession();
+      const userId = session?.user?.id || 'guest';
+
+      let sourceType = 'topic';
+      let sourceName = '';
+      let title = '';
+      let contentToSend = '';
+      let sendRawPdf = false;
+
+      if (selectedFile) {
+        sourceType = 'pdf';
+        sourceName = selectedFile.name;
+        title = prettyFileName(selectedFile.name);
+        let extracted = pdfText;
+        if (!extracted) {
+          try {
+            extracted = await extractPdfText(selectedFile);
+            pdfText = extracted;
+          } catch (err) {
+            console.warn('PDF text extraction warning:', err);
+          }
+        }
+        if (extracted && extracted.length >= 50) {
+          contentToSend = extracted.slice(0, 15000);
+        } else {
+          sendRawPdf = true;
+        }
+      } else {
+        const stripped = stripStudyCommandPrefix(query);
+        const refersToContext = /\b(this|these|above|that|info|information|conversation|notes)\b/i.test(query) && stripped.length < 60;
+
+        if (stripped.length >= 80) {
+          sourceType = 'text';
+          title = deriveShortTitle(stripped, isQuiz ? 'Notes Quiz' : 'Notes Flashcards');
+          sourceName = title;
+          contentToSend = stripped.slice(0, 15000);
+        } else if (refersToContext) {
+          const priorTexts = chatHistory
+            .slice(0, -1)
+            .filter(item => item && item.text && item.text.trim().length >= 50)
+            .slice(-3)
+            .map(item => item.text.trim());
+          const combinedPrior = priorTexts.join('\n\n').slice(0, 15000);
+          if (combinedPrior.length >= 50) {
+            sourceType = 'text';
+            title = deriveShortTitle(combinedPrior, isQuiz ? 'Study Quiz' : 'Study Flashcards');
+            sourceName = 'Chat notes';
+            contentToSend = combinedPrior;
+          }
+        }
+
+        if (!contentToSend) {
+          const topicName = stripped || query.trim() || (isQuiz ? 'General Study' : 'Study Concepts');
+          sourceType = 'topic';
+          title = topicName.charAt(0).toUpperCase() + topicName.slice(1);
+          sourceName = title;
+          contentToSend = `Study request on the topic: "${title}". Generate thorough, accurate ${isQuiz ? 'multiple-choice quiz questions' : 'active-recall flashcards'} covering key concepts, definitions, mechanisms, and real-world understanding of ${title}. Focus instructions: ${query.trim()}`;
+        }
+      }
+
+      const headers = {};
+      if (session && session.access_token) {
+        headers['Authorization'] = `Bearer ${session.access_token}`;
+      }
+
+      const endpoint = isQuiz ? `${BACKEND_API}/ai/quiz` : `${BACKEND_API}/ai/flashcards`;
+      let fetchUrl = endpoint;
+      let fetchBody;
+
+      if (sendRawPdf && selectedFile) {
+        const params = new URLSearchParams({
+          title,
+          topic: stripStudyCommandPrefix(query) || title,
+          [isQuiz ? 'num_questions' : 'num_cards']: String(itemCount),
+        });
+        fetchUrl = `${endpoint}?${params.toString()}`;
+        headers['Content-Type'] = 'application/pdf';
+        fetchBody = selectedFile;
+      } else {
+        headers['Content-Type'] = 'application/json';
+        fetchBody = JSON.stringify({
+          title,
+          topic: stripStudyCommandPrefix(query) || title,
+          [isQuiz ? 'num_questions' : 'num_cards']: itemCount,
+          content: contentToSend,
+        });
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 65000);
+
+      let items = null;
+      let backendError = '';
+
+      try {
+        const res = await fetch(fetchUrl, {
+          method: 'POST',
+          signal: controller.signal,
+          headers,
+          body: fetchBody,
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const data = await res.json();
+          const list = isQuiz ? data.questions : data.cards;
+          if (Array.isArray(list) && list.length) {
+            items = list;
+          }
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          backendError = errData.detail || `Server responded with status ${res.status}`;
+        }
+      } catch (apiErr) {
+        clearTimeout(timeoutId);
+        if (apiErr && apiErr.name === 'AbortError') {
+          backendError = 'The AI server took too long to respond while generating your study set. Please try again.';
+        } else if (IS_LOCAL_HOST) {
+          backendError = 'Could not reach the local Odyssey API at port 4000. Start the backend (`python server.py` in `os-odyssey/backend`) and try again.';
+        } else {
+          backendError = 'Could not reach the Pengu AI server. Please check your connection and try again.';
+        }
+      }
+
+      if (!items && sourceType === 'topic') {
+        items = findCuratedTopicFallback(title, type);
+      }
+
+      if (!items || !items.length) {
+        addChatMessage('assistant', `**Couldn't generate ${isQuiz ? 'quiz' : 'flashcards'}:** ${backendError || 'Please try again in a moment.'}`);
+        setChatNotice(backendError || 'Study generation failed.', 'error');
+        return;
+      }
+
+      const studySet = {
+        id: `${isQuiz ? 'quiz' : 'deck'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        title,
+        type: isQuiz ? 'quiz' : 'flashcards',
+        sourceType,
+        sourceName,
+        createdAt: new Date().toISOString(),
+        itemCount: items.length,
+        ...(isQuiz ? { questions: items } : { cards: items }),
+      };
+
+      addSavedSet(userId, studySet);
+
+      const launchBtn = document.createElement('button');
+      launchBtn.type = 'button';
+      launchBtn.className = 'pdf-chat__launch-btn';
+      launchBtn.innerHTML = isQuiz
+        ? `<span>▶ Start ${items.length}-Question Quiz Now</span>`
+        : `<span>▶ Study ${items.length} Flashcards Now</span>`;
+      launchBtn.addEventListener('click', () => openStudySession(studySet));
+
+      addChatMessage(
+        'assistant',
+        isQuiz
+          ? `🏆 **Quiz Ready & Saved!** Created a **${items.length}-question quiz** for **${title}** and saved it to your **Saved Decks & Quizzes** record.`
+          : `✦ **Flashcards Ready & Saved!** Built a **${items.length}-card deck** for **${title}** and saved it to your **Saved Decks & Quizzes** record.`,
+        launchBtn
+      );
+
+      setStatus(`Saved “${title}” ${isQuiz ? 'quiz' : 'flashcards'} to your dashboard.`, 'success');
+      setChatNotice('');
+    } catch (err) {
+      addChatMessage('assistant', `**Couldn't generate study set:** ${err?.message || 'Please try again.'}`);
+      setChatNotice(err?.message || 'Could not generate study set.', 'error');
+    } finally {
+      clearTimeout(coldStartTimer);
+      requestBusy = false;
+      if (els.dashMakeFlashcards) els.dashMakeFlashcards.disabled = false;
+      if (els.dashMakeQuiz) els.dashMakeQuiz.disabled = false;
+      if (els.chatInput) {
+        els.chatInput.disabled = false;
+        els.chatInput.focus();
+      }
+      if (els.chatSendBtn) els.chatSendBtn.disabled = false;
+    }
+  }
 
   async function handleChatSubmission(queryText) {
     const query = (queryText || els.chatInput?.value || '').trim();
@@ -1477,53 +1468,39 @@ Here is an educational overview of **${titleCaseTopic}**:
 
     addChatMessage('user', query);
     chatHistory.push({ role: 'user', text: query });
+
+    // Check if user wants to generate flashcards or a quiz from PDF, pasted text, or topic
+    const studyIntent = detectStudyIntent(query);
+    if (studyIntent) {
+      await generateStudySet({ type: studyIntent.type, query, count: studyIntent.count });
+      return;
+    }
+
     setChatNotice('Pengu is thinking…', 'progress');
 
-    // If in flashcards mode and user types a topic
-    if (currentChatMode === 'flashcards') {
-      await generateFlashcardsForTopic(null, query);
-      if (els.chatInput) {
-        els.chatInput.disabled = false;
-        els.chatInput.focus();
-      }
-      if (els.chatSendBtn) els.chatSendBtn.disabled = false;
-      return;
-    }
-
-    // If in quiz mode and user types a topic
-    if (currentChatMode === 'quiz') {
-      await generateQuizForTopic(null, query);
-      if (els.chatInput) {
-        els.chatInput.disabled = false;
-        els.chatInput.focus();
-      }
-      if (els.chatSendBtn) els.chatSendBtn.disabled = false;
-      return;
-    }
-
-    // 1. Instant local math solver check (0ms response for arithmetic questions like "what is 1+1?")
-    const mathAns = solveMathQuery(query);
-    if (mathAns) {
-      addChatMessage('assistant', mathAns);
-      chatHistory.push({ role: 'model', text: mathAns });
-      setChatNotice('');
-      if (els.chatInput) {
-        els.chatInput.disabled = false;
-        els.chatInput.focus();
-      }
-      if (els.chatSendBtn) els.chatSendBtn.disabled = false;
-      return;
-    }
-
     requestBusy = true;
+    const coldStartTimer = setTimeout(() => {
+      if (requestBusy) {
+        setChatNotice('Waking up Pengu AI server… please wait a moment.', 'progress');
+      }
+    }, 6000);
 
     try {
       const session = await getSession();
       let reply = '';
+      let backendError = '';
 
-      // Call backend AI tutor with a 12-second timeout (supporting guests & logged-in users)
+      if (selectedFile && !pdfText) {
+        try {
+          pdfText = await extractPdfText(selectedFile);
+        } catch (err) {
+          console.warn('Could not extract PDF text for chat context:', err);
+        }
+      }
+
+      // Call backend AI tutor with a 45-second timeout to allow Render free-tier cold starts
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
 
       try {
         const headers = { 'Content-Type': 'application/json' };
@@ -1540,7 +1517,7 @@ Here is an educational overview of **${titleCaseTopic}**:
             mode: 'general',
             page_context: selectedFile ? `Document Study: ${prettyFileName(selectedFile.name)}` : 'Odyssey Dashboard - Main Pengu Companion',
             content_snippet: pdfText ? pdfText.slice(0, 3000) : '',
-            history: chatHistory.slice(-8)
+            history: chatHistory.slice(0, -1).slice(-8)
           })
         });
         clearTimeout(timeoutId);
@@ -1550,25 +1527,43 @@ Here is an educational overview of **${titleCaseTopic}**:
           if (data && data.reply) {
             reply = data.reply;
           }
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          backendError = errData.detail || `Server responded with status ${res.status}`;
         }
       } catch (apiErr) {
         clearTimeout(timeoutId);
         console.warn('Backend tutor endpoint slow, sleeping, or unreachable:', apiErr);
+        if (apiErr && apiErr.name === 'AbortError') {
+          backendError = 'The AI server took too long to respond (still waking up). Please try sending your message again.';
+        } else if (IS_LOCAL_HOST) {
+          backendError = 'Could not reach the local Odyssey API at port 4000. Make sure the backend is running (`python server.py` in `os-odyssey/backend`).';
+        } else {
+          backendError = 'Could not reach the Pengu AI server. Please check your connection and try again.';
+        }
       }
 
-      // If backend didn't reply in time, use our omnipotent local knowledge engine
-      if (!reply) {
-        reply = getLocalKnowledgeReply(query);
+      if (reply) {
+        addChatMessage('assistant', reply);
+        chatHistory.push({ role: 'model', text: reply });
+        setChatNotice('');
+      } else {
+        // Offline math fallback only if arithmetic expression, never a fake generic template
+        const mathAns = solveMathQuery(query);
+        if (mathAns) {
+          addChatMessage('assistant', mathAns);
+          chatHistory.push({ role: 'model', text: mathAns });
+          setChatNotice('');
+        } else {
+          addChatMessage('assistant', `**Pengu couldn't reach the AI service:** ${backendError || 'Please try again in a moment.'}`);
+          setChatNotice(backendError || 'AI service temporarily unavailable.', 'error');
+        }
       }
-
-      addChatMessage('assistant', reply);
-      chatHistory.push({ role: 'model', text: reply });
-      setChatNotice('');
     } catch (err) {
-      const fallback = getLocalKnowledgeReply(query);
-      addChatMessage('assistant', fallback);
-      setChatNotice('');
+      addChatMessage('assistant', `**Pengu couldn't reach the AI service:** ${err?.message || 'Please try again in a moment.'}`);
+      setChatNotice('AI service temporarily unavailable.', 'error');
     } finally {
+      clearTimeout(coldStartTimer);
       requestBusy = false;
       if (els.chatInput) {
         els.chatInput.disabled = false;
@@ -1579,425 +1574,7 @@ Here is an educational overview of **${titleCaseTopic}**:
   }
 
   /* ──────────────────────────────────────────────────────────────────────────
-     7. STUDY GENERATION (Flashcards & Quizzes from Any Topic or PDF)
-     ────────────────────────────────────────────────────────────────────────── */
-
-  async function generateFlashcardsForTopic(topicKey, topicName) {
-    const name = topicName || 'Active Recall Study Deck';
-    const curated = topicKey && CORE_TOPICS[topicKey] ? CORE_TOPICS[topicKey].flashcards : null;
-    let cards = curated;
-
-    requestBusy = true;
-    setChatNotice(`Pengu is generating flashcards for “${name}”…`, 'progress');
-
-    try {
-      const session = await getSession();
-      const userId = session?.user?.id || 'guest';
-
-      // If no pre-authored deck, generate dynamically or ask backend
-      if (!cards) {
-        if (session && session.access_token) {
-          try {
-            const res = await fetch(`${BACKEND_API}/ai/flashcards`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${session.access_token}`
-              },
-              body: JSON.stringify({
-                title: name,
-                topic: name,
-                num_cards: 10,
-                content: `Study flashcards on ${name}. Please generate comprehensive, clear active-recall flashcards covering definitions, key mechanisms, core principles, and essential concepts of ${name}.`
-              })
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (Array.isArray(data.cards) && data.cards.length) {
-                cards = data.cards;
-              }
-            }
-          } catch (e) {
-            console.warn('Backend flashcard generation failed, using dynamic local cards:', e);
-          }
-        }
-
-        // Universal topic-adapted fallback cards if backend did not return cards
-        if (!cards || !cards.length) {
-          cards = [
-            { front: `What is the core definition of “${name}”?`, back: `“${name}” represents fundamental principles, structures, and processes that define its subject area.`, hint: 'Core definition' },
-            { front: `Why is “${name}” significant?`, back: `Understanding ${name} provides key insights into how related mechanisms, ideas, and real-world systems function.`, hint: 'Importance & impact' },
-            { front: `What are the primary characteristics or components of “${name}”?`, back: `It encompasses foundational rules, interacting elements, and practical methodologies used by practitioners and scholars.`, hint: 'Key components' },
-            { front: `What is a common challenge or complexity in “${name}”?`, back: `Key complexities often involve trade-offs between precision, resource allocation, and practical execution.`, hint: 'Challenges' },
-            { front: `How can mastery of “${name}” be applied?`, back: `Knowledge of ${name} enables effective problem-solving, analytical evaluation, and practical implementation in related fields.`, hint: 'Real-world application' },
-          ];
-        }
-      }
-
-      // Create permanent study set object
-      const studySet = {
-        id: `deck_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        title: name,
-        type: 'flashcards',
-        sourceType: 'topic',
-        sourceName: name,
-        createdAt: new Date().toISOString(),
-        itemCount: cards.length,
-        cards: cards,
-      };
-
-      // Save permanently to user dashboard
-      addSavedSet(userId, studySet);
-
-      // Create interactive launch button in chat
-      const launchBtn = document.createElement('button');
-      launchBtn.type = 'button';
-      launchBtn.className = 'pdf-chat__launch-btn';
-      launchBtn.innerHTML = `<span>▶ Study ${cards.length} Flashcards Now</span>`;
-      launchBtn.addEventListener('click', () => openStudySession(studySet));
-
-      addChatMessage(
-        'assistant',
-        `✦ **Flashcards Ready!** I've built a **${cards.length}-card deck** on **${name}** and saved it permanently to your dashboard. You can review it whenever you like!`,
-        launchBtn
-      );
-
-      setStatus(`Saved “${name}” flashcards permanently to your dashboard.`, 'success');
-      setChatNotice('');
-      hideTopicSelector();
-    } catch (err) {
-      setChatNotice('Could not generate flashcards. Please try again.', 'error');
-    } finally {
-      requestBusy = false;
-    }
-  }
-
-  async function generateQuizForTopic(topicKey, topicName) {
-    const name = topicName || 'Challenge Quiz';
-    const curated = topicKey && CORE_TOPICS[topicKey] ? CORE_TOPICS[topicKey].quiz : null;
-    let questions = curated;
-
-    requestBusy = true;
-    setChatNotice(`Pengu is creating questions for “${name}”…`, 'progress');
-
-    try {
-      const session = await getSession();
-      const userId = session?.user?.id || 'guest';
-
-      // If no pre-authored quiz, try backend or dynamic generator
-      if (!questions) {
-        if (session && session.access_token) {
-          try {
-            const res = await fetch(`${BACKEND_API}/ai/quiz`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${session.access_token}`
-              },
-              body: JSON.stringify({
-                title: name,
-                topic: name,
-                num_questions: 10,
-                content: `Comprehensive quiz request on ${name}. Please generate multiple-choice questions testing conceptual clarity, key principles, and real-world understanding of ${name}.`
-              })
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (Array.isArray(data.questions) && data.questions.length) {
-                questions = data.questions;
-              }
-            }
-          } catch (e) {
-            console.warn('Backend quiz generation failed, using fallback:', e);
-          }
-        }
-
-        if (!questions || !questions.length) {
-          questions = [
-            {
-              question_text: `What best describes the primary focus of “${name}”?`,
-              options: [
-                `Understanding the fundamental concepts, principles, and mechanics of ${name}`,
-                'A random mechanical component unrelated to the field',
-                'A discontinued manufacturing technique from the 1800s',
-                'A cosmetic styling standard used exclusively in print media'
-              ],
-              correct_answer: `Understanding the fundamental concepts, principles, and mechanics of ${name}`,
-              explanation: `The study of ${name} centers on understanding its foundational principles, definitions, and real-world applications.`
-            },
-            {
-              question_text: `Why is knowledge of “${name}” important in study and practice?`,
-              options: [
-                'It provides a structured framework for analyzing and solving related problems',
-                'It has no practical relevance or theoretical value',
-                'It was completely replaced by arbitrary guesswork',
-                'It only applies to a single deprecated device'
-              ],
-              correct_answer: 'It provides a structured framework for analyzing and solving related problems',
-              explanation: `${name} equips students and practitioners with essential analytical tools and domain knowledge.`
-            },
-            {
-              question_text: `Which approach is most effective when studying “${name}”?`,
-              options: [
-                'Active recall, conceptual breakdown, and practical review',
-                'Ignoring definitions and memorizing random words',
-                'Reading without attempting to understand core principles',
-                'Avoiding all practice questions and quizzes'
-              ],
-              correct_answer: 'Active recall, conceptual breakdown, and practical review',
-              explanation: 'Effective learning requires active recall, breaking down core concepts, and regular practice.'
-            }
-          ];
-        }
-      }
-
-      // Create permanent study set object
-      const studySet = {
-        id: `quiz_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        title: name,
-        type: 'quiz',
-        sourceType: 'topic',
-        sourceName: name,
-        createdAt: new Date().toISOString(),
-        itemCount: questions.length,
-        questions: questions,
-      };
-
-      // Save permanently to user dashboard
-      addSavedSet(userId, studySet);
-
-      // Create interactive launch button in chat
-      const launchBtn = document.createElement('button');
-      launchBtn.type = 'button';
-      launchBtn.className = 'pdf-chat__launch-btn';
-      launchBtn.innerHTML = `<span>▶ Start ${questions.length}-Question Quiz Now</span>`;
-      launchBtn.addEventListener('click', () => openStudySession(studySet));
-
-      addChatMessage(
-        'assistant',
-        `🏆 **Challenge Ready!** I've created a **${questions.length}-question quiz** on **${name}** and saved it permanently to your dashboard. Test yourself whenever you're ready!`,
-        launchBtn
-      );
-
-      setStatus(`Saved “${name}” quiz challenge permanently to your dashboard.`, 'success');
-      setChatNotice('');
-      hideTopicSelector();
-    } catch (err) {
-      setChatNotice('Could not generate quiz. Please try again.', 'error');
-    } finally {
-      requestBusy = false;
-    }
-  }
-
-  async function generateDeckFromPdf() {
-    if (!selectedFile || requestBusy) return;
-
-    requestBusy = true;
-    if (els.makeFlashcards) els.makeFlashcards.disabled = true;
-    setChatNotice('Pengu is reading your PDF to create flashcards…', 'progress');
-
-    try {
-      const session = await getSession();
-      const userId = session?.user?.id || 'guest';
-
-      let extracted = pdfText;
-      if (!extracted) {
-        try { extracted = await extractPdfText(selectedFile); } catch (e) { console.warn(e); }
-      }
-
-      const title = prettyFileName(selectedFile.name);
-      let cards = [];
-
-      // Ensure content sent to backend is at least 50 characters so it passes validation
-      const contentToSend = (extracted && extracted.length >= 50)
-        ? extracted.slice(0, 15000)
-        : `Comprehensive study notes and core subject material based on the document titled “${title}”. Please generate thorough, high-quality active recall flashcards covering key definitions, major concepts, principles, and real-world understanding of ${title}.`;
-
-      if (session && session.access_token) {
-        try {
-          const res = await fetch(`${BACKEND_API}/ai/flashcards`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${session.access_token}`
-            },
-            body: JSON.stringify({
-              title,
-              topic: title,
-              num_cards: 12,
-              content: contentToSend
-            })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.cards) && data.cards.length) {
-              cards = data.cards;
-            }
-          }
-        } catch (e) {
-          console.warn('Backend PDF flashcard call failed, falling back:', e);
-        }
-      }
-
-      if (!cards.length) {
-        // High quality fallback cards from document title
-        cards = [
-          { front: `What are the core concepts covered in “${title}”?`, back: `This document covers fundamental definitions, principles, and practical mechanisms related to ${title}.`, hint: 'Overview' },
-          { front: `What is the significance of the ideas in “${title}”?`, back: `They provide the theoretical foundation and practical models necessary to understand and apply ${title}.`, hint: 'Significance' },
-          { front: `What key mechanisms or components are analyzed in “${title}”?`, back: `The material explores how key elements interact, common trade-offs, and critical procedures in ${title}.`, hint: 'Key components' },
-          { front: `How can the concepts in “${title}” be applied?`, back: `Knowledge of these ideas equips learners to analyze real-world scenarios, solve domain problems, and optimize outcomes.`, hint: 'Application' }
-        ];
-      }
-
-      const studySet = {
-        id: `pdf_deck_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        title,
-        type: 'flashcards',
-        sourceType: 'pdf',
-        sourceName: selectedFile.name,
-        createdAt: new Date().toISOString(),
-        itemCount: cards.length,
-        cards,
-      };
-
-      addSavedSet(userId, studySet);
-
-      const launchBtn = document.createElement('button');
-      launchBtn.type = 'button';
-      launchBtn.className = 'pdf-chat__launch-btn';
-      launchBtn.innerHTML = `<span>▶ Study ${cards.length} Flashcards Now</span>`;
-      launchBtn.addEventListener('click', () => openStudySession(studySet));
-
-      addChatMessage(
-        'assistant',
-        `✦ **Flashcards Ready!** Generated **${cards.length} cards** from “${title}” and saved them permanently to your dashboard.`,
-        launchBtn
-      );
-
-      setStatus(`Saved “${title}” flashcard deck permanently.`, 'success');
-      setChatNotice('');
-    } catch (err) {
-      setChatNotice(err.message || 'Could not generate flashcards from PDF.', 'error');
-    } finally {
-      requestBusy = false;
-      if (els.makeFlashcards) els.makeFlashcards.disabled = false;
-    }
-  }
-
-  async function generateQuizFromPdf() {
-    if (!selectedFile || requestBusy) return;
-
-    requestBusy = true;
-    if (els.makeQuiz) els.makeQuiz.disabled = true;
-    setChatNotice('Pengu is reading your PDF to write quiz questions…', 'progress');
-
-    try {
-      const session = await getSession();
-      const userId = session?.user?.id || 'guest';
-
-      let extracted = pdfText;
-      if (!extracted) {
-        try { extracted = await extractPdfText(selectedFile); } catch (e) { console.warn(e); }
-      }
-
-      const title = prettyFileName(selectedFile.name);
-      let questions = [];
-
-      // Ensure content sent to backend is at least 50 characters so it passes validation
-      const contentToSend = (extracted && extracted.length >= 50)
-        ? extracted.slice(0, 15000)
-        : `Comprehensive study guide and quiz request based on the document titled “${title}”. Please generate thorough multiple-choice questions testing core concepts, definitions, principles, and real-world understanding of ${title}.`;
-
-      if (session && session.access_token) {
-        try {
-          const res = await fetch(`${BACKEND_API}/ai/quiz`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${session.access_token}`
-            },
-            body: JSON.stringify({
-              title,
-              topic: title,
-              num_questions: 10,
-              content: contentToSend
-            })
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.questions) && data.questions.length) {
-              questions = data.questions;
-            }
-          }
-        } catch (e) {
-          console.warn('Backend PDF quiz call failed, falling back:', e);
-        }
-      }
-
-      if (!questions.length) {
-        questions = [
-          {
-            question_text: `What is the primary topic addressed in “${title}”?`,
-            options: [
-              `Core principles, definitions, and methods of ${title}`,
-              'A completely unrelated manual for lawnmower maintenance',
-              'A fictional narrative set in medieval Europe',
-              'A catalog of commercial shipping container specifications'
-            ],
-            correct_answer: `Core principles, definitions, and methods of ${title}`,
-            explanation: `The source material in “${title}” focuses on fundamental concepts and methods within its subject domain.`
-          },
-          {
-            question_text: `Why is studying “${title}” valuable?`,
-            options: [
-              'It builds a structured conceptual foundation and practical problem-solving skills',
-              'It is purely decorative with no intellectual content',
-              'It has been proven false by modern science',
-              'It cannot be applied to any real-world problem'
-            ],
-            correct_answer: 'It builds a structured conceptual foundation and practical problem-solving skills',
-            explanation: `Mastery of ${title} provides foundational knowledge and critical analytical tools.`
-          }
-        ];
-      }
-
-      const studySet = {
-        id: `pdf_quiz_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        title,
-        type: 'quiz',
-        sourceType: 'pdf',
-        sourceName: selectedFile.name,
-        createdAt: new Date().toISOString(),
-        itemCount: questions.length,
-        questions,
-      };
-
-      addSavedSet(userId, studySet);
-
-      const launchBtn = document.createElement('button');
-      launchBtn.type = 'button';
-      launchBtn.className = 'pdf-chat__launch-btn';
-      launchBtn.innerHTML = `<span>▶ Start ${questions.length}-Question Quiz Now</span>`;
-      launchBtn.addEventListener('click', () => openStudySession(studySet));
-
-      addChatMessage(
-        'assistant',
-        `🏆 **Quiz Challenge Ready!** Generated **${questions.length} questions** from “${title}” and saved permanently to your dashboard.`,
-        launchBtn
-      );
-
-      setStatus(`Saved “${title}” quiz challenge permanently.`, 'success');
-      setChatNotice('');
-    } catch (err) {
-      setChatNotice(err.message || 'Could not generate quiz from PDF.', 'error');
-    } finally {
-      requestBusy = false;
-      if (els.makeQuiz) els.makeQuiz.disabled = false;
-    }
-  }
-
-  /* ──────────────────────────────────────────────────────────────────────────
-     8. EVENT WIRING
+     7. EVENT WIRING
      ────────────────────────────────────────────────────────────────────────── */
 
   // File upload triggers (optional)
@@ -2016,15 +1593,33 @@ Here is an educational overview of **${titleCaseTopic}**:
     setStatus('PDF detached. Pengu is ready to chat or generate by topic.');
   });
 
-  // Tools row shortcuts
-  els.toolFlashcards?.addEventListener('click', () => {
-    openChatModal();
-    showTopicSelector('flashcards');
+  // Dashboard study generator cards (Memorize / Challenge)
+  els.dashMakeFlashcards?.addEventListener('click', () => {
+    const promptVal = els.prompt?.value?.trim() || '';
+    if (els.prompt) els.prompt.value = '';
+    openChatModal(promptVal, { forcedStudyType: 'flashcards' });
   });
 
-  els.toolQuiz?.addEventListener('click', () => {
-    openChatModal();
-    showTopicSelector('quiz');
+  els.dashMakeQuiz?.addEventListener('click', () => {
+    const promptVal = els.prompt?.value?.trim() || '';
+    if (els.prompt) els.prompt.value = '';
+    openChatModal(promptVal, { forcedStudyType: 'quiz' });
+  });
+
+  // Saved sets filter tabs (All | Flashcards | Quizzes)
+  els.savedSetsFilters?.addEventListener('click', async (event) => {
+    const btn = event.target.closest('.home-saved-sets__filter');
+    if (!btn) return;
+    const nextFilter = btn.dataset.filter || 'all';
+    if (nextFilter === activeSavedFilter) return;
+    activeSavedFilter = nextFilter;
+    els.savedSetsFilters.querySelectorAll('.home-saved-sets__filter').forEach((tab) => {
+      const isSelected = tab === btn;
+      tab.classList.toggle('is-active', isSelected);
+      tab.setAttribute('aria-selected', String(isSelected));
+    });
+    const session = await getSession();
+    renderSavedSets(session?.user?.id);
   });
 
   // Dashboard prompt bar interaction
@@ -2077,7 +1672,6 @@ Here is an educational overview of **${titleCaseTopic}**:
   // Chat overlay controls
   els.chatClose?.addEventListener('click', closeChatModal);
   els.chatBack?.addEventListener('click', closeChatModal);
-  els.topicBackBtn?.addEventListener('click', hideTopicSelector);
 
   els.chatOverlay?.addEventListener('click', (event) => {
     if (event.target === els.chatOverlay) closeChatModal();
@@ -2086,34 +1680,6 @@ Here is an educational overview of **${titleCaseTopic}**:
   document.addEventListener('keydown', (event) => {
     if (els.chatOverlay && !els.chatOverlay.hidden && event.key === 'Escape') {
       closeChatModal();
-    }
-  });
-
-  // Activity cards in Chat modal
-  els.makeFlashcards?.addEventListener('click', () => {
-    showTopicSelector('flashcards');
-    if (selectedFile) {
-      addChatMessage('assistant', `Let’s build some flashcards! You have “${prettyFileName(selectedFile.name)}” attached. Click the button below to generate from your document, or choose/type any topic:`);
-    } else {
-      addChatMessage('assistant', 'Let’s build some flashcards! Pick a subject below, type ANY topic into the box, or attach your notes/PDF:');
-    }
-  });
-
-  els.makeQuiz?.addEventListener('click', () => {
-    showTopicSelector('quiz');
-    if (selectedFile) {
-      addChatMessage('assistant', `Time for a challenge! You have “${prettyFileName(selectedFile.name)}” attached. Click the button below to quiz yourself from your document, or choose/type any topic:`);
-    } else {
-      addChatMessage('assistant', 'Time for a challenge! Pick a subject below, type what you’d like to be tested on, or attach your notes/PDF:');
-    }
-  });
-
-  // Custom topic input in topic picker
-  els.topicCustomBtn?.addEventListener('click', handleCustomTopicSubmit);
-  els.topicCustomInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleCustomTopicSubmit();
     }
   });
 
@@ -2129,7 +1695,7 @@ Here is an educational overview of **${titleCaseTopic}**:
   });
 
   /* ──────────────────────────────────────────────────────────────────────────
-     9. INITIALIZATION
+     8. INITIALIZATION
      ────────────────────────────────────────────────────────────────────────── */
 
   updateFileChip();
@@ -2140,6 +1706,7 @@ Here is an educational overview of **${titleCaseTopic}**:
   } catch (e) {}
 
   getSession().then(session => {
+    hydrateSavedSetsFromSession(session);
     renderSavedSets(session?.user?.id);
   });
 

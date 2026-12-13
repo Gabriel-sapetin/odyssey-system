@@ -298,14 +298,14 @@
         page_context: `${ctx.title} (${ctx.detail})`,
         selected_text: activeSelectedText,
         content_snippet: ctx.snippet,
-        history: chatHistory.slice(-6),
+        history: chatHistory.slice(0, -1).slice(-6),
         classroom_id: window.__odysseyClassroomId || null,
         classroom_subject: window.__odysseyClassroomSubject || null,
         classroom_persona: window.__odysseyClassroomPersona || null,
       };
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
 
       const res = await fetch(`${BACKEND_API}/ai/tutor`, {
         method: 'POST',

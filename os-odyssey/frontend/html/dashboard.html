@@ -10,8 +10,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/png" href="../../assets/favicon.png" />
-  <link rel="stylesheet" href="../css/styles.css?v=32" />
-  <link rel="stylesheet" href="../css/mobile.css?v=32" />
+  <link rel="stylesheet" href="../css/styles.css?v=33" />
+  <link rel="stylesheet" href="../css/mobile.css?v=33" />
   <link rel="manifest" href="../../manifest.json" />
   <meta name="theme-color" content="#1a1a2e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -73,14 +73,24 @@
           </form>
           <div class="home-flashcard-composer__tools" aria-label="Supported study formats">
             <span class="home-flashcard-tool-tag" id="toolUploadPdf" role="button" tabindex="0" title="Upload a PDF (optional)"><strong aria-hidden="true">↑</strong> PDF</span>
-            <span class="home-flashcard-tool-tag" id="toolFlashcards" role="button" tabindex="0" title="Generate flashcards on any topic">Flashcards</span>
-            <span class="home-flashcard-tool-tag" id="toolQuiz" role="button" tabindex="0" title="Generate a quiz on any topic">Quiz</span>
             <small id="toolMetaText">PDF optional · up to 10 MB</small>
           </div>
           <div class="home-flashcard-filechip" id="flashcardFileChip" hidden>
             <span class="home-flashcard-filechip__pdf" aria-hidden="true">PDF</span>
             <span class="home-flashcard-filechip__copy"><strong id="flashcardFileName"></strong><small id="flashcardFileMeta"></small></span>
             <button type="button" id="flashcardClearFile" aria-label="Remove selected PDF">×</button>
+          </div>
+          <div class="home-study-choices" aria-label="Study generators">
+            <button type="button" class="home-study-choice" id="dashMakeFlashcards">
+              <span><img src="../../assets/pixelatedfile-icon.png" alt="" /></span>
+              <strong>Memorize</strong>
+              <small>Make flashcards</small>
+            </button>
+            <button type="button" class="home-study-choice" id="dashMakeQuiz">
+              <span><img src="../../assets/pixelatedchallenge-icon.png" alt="" /></span>
+              <strong>Challenge</strong>
+              <small>Take a quiz</small>
+            </button>
           </div>
         </div>
         <p class="home-flashcard-status" id="flashcardStatus" role="status" aria-live="polite"></p>
@@ -94,7 +104,14 @@
             <p class="section-kicker">MY STUDY MATERIAL</p>
             <h2 id="savedSetsTitle">Saved Decks &amp; Quizzes</h2>
           </div>
-          <span class="home-saved-sets__count" id="savedSetsCount" hidden>0 sets</span>
+          <div class="home-saved-sets__controls">
+            <div class="home-saved-sets__filters" id="savedSetsFilters" role="tablist" aria-label="Filter saved study material">
+              <button type="button" class="home-saved-sets__filter is-active" data-filter="all" role="tab" aria-selected="true">All</button>
+              <button type="button" class="home-saved-sets__filter" data-filter="flashcards" role="tab" aria-selected="false">Flashcards</button>
+              <button type="button" class="home-saved-sets__filter" data-filter="quiz" role="tab" aria-selected="false">Quizzes</button>
+            </div>
+            <span class="home-saved-sets__count" id="savedSetsCount" hidden>0 sets</span>
+          </div>
         </div>
         <div class="home-saved-sets__grid" id="savedSetsGrid">
           <!-- Populated by flashcards.js -->
@@ -198,24 +215,6 @@
         </span>
       </div>
       <div class="pdf-chat__messages" id="pdfChatMessages" aria-live="polite" aria-label="Conversation with Pengu"></div>
-      <div class="pdf-chat__activity" id="pdfChatActivity">
-        <p id="pdfChatActivityLabel">How would you like to study?</p>
-        <div class="pdf-chat__choices" id="pdfChatChoices">
-          <button type="button" class="pdf-chat__choice" id="pdfMakeFlashcards"><span><img src="../../assets/pixelatedfile-icon.png" alt="" /></span><strong>Memorize</strong><small>Make flashcards</small></button>
-          <button type="button" class="pdf-chat__choice" id="pdfMakeQuiz"><span><img src="../../assets/pixelatedchallenge-icon.png" alt="" /></span><strong>Challenge</strong><small>Take a quiz</small></button>
-        </div>
-        <div class="pdf-chat__topic-picker" id="pdfChatTopicPicker" hidden>
-          <div class="pdf-chat__topic-picker-head">
-            <span id="pdfChatTopicTitle">Select a topic:</span>
-            <button type="button" class="pdf-chat__topic-back-btn" id="pdfChatTopicBackBtn">← Back to modes</button>
-          </div>
-          <div class="pdf-chat__topic-chips" id="pdfChatTopicChips"></div>
-          <div class="pdf-chat__custom-topic-box" id="pdfChatCustomBox">
-            <input type="text" id="pdfChatCustomInput" placeholder="Or type ANY custom topic (e.g. World War II, Photosynthesis, Calculus)..." maxlength="150" autocomplete="off" />
-            <button type="button" id="pdfChatCustomBtn">Generate</button>
-          </div>
-        </div>
-      </div>
       <form class="pdf-chat__composer" id="pdfChatForm">
         <button class="pdf-chat__attach-btn" type="button" id="pdfChatAttachBtn" aria-label="Attach PDF or notes" title="Attach PDF or notes">📎</button>
         <span class="pdf-chat__composer-avatar" aria-hidden="true"><img src="../../assets/favicon.png" alt="" /></span>
@@ -229,7 +228,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <script src="../js/supabase.js"></script>
   <script src="../js/main.js?v=26"></script>
-  <script src="../js/flashcards.js?v=26"></script>
+  <script src="../js/flashcards.js?v=28"></script>
   <script src="../js/pwa-register.js"></script>
 </body>
 

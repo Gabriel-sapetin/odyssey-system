@@ -10,7 +10,7 @@ from typing import Optional
 import httpx
 
 from app.config import settings
-from app.services.ai_quiz import get_available_models
+from app.services.ai_quiz import DEFAULT_MODELS, _is_usable_text_model, get_available_models
 
 logger = logging.getLogger("odyssey.ai_tutor")
 
@@ -49,21 +49,12 @@ def build_system_instruction(course_context: Optional[dict] = None) -> str:
 
 
 def _prioritize_tutor_models(models: list[str]) -> list[str]:
-    """Prefer fast, high-performance flash models for real-time conversational tutor replies."""
-    preferred = [
-        "gemini-1.5-flash",
-        "gemini-2.0-flash",
-        "gemini-flash-latest",
-        "gemini-1.5-flash-8b",
-        "gemini-1.5-pro",
-    ]
-    usable = [
-        model for model in models
-        if not any(token in model.lower() for token in ("-image", "-tts", "-live", "transcribe", "robotics", "embedding"))
-    ]
+    """Prefer fast, live flash-lite/flash models for real-time conversational tutor replies."""
+    preferred = list(DEFAULT_MODELS)
+    usable = [model for model in models if _is_usable_text_model(model)]
     ordered = [model for model in preferred if model in usable]
     ordered.extend(model for model in usable if model not in ordered)
-    return ordered or ["gemini-1.5-flash", "gemini-flash-latest"]
+    return ordered or preferred[:4]
 
 
 async def ask_pengu_ai(
@@ -122,11 +113,18 @@ STUDENT'S QUESTION:
 {query.strip()}
 """
 
-    # Assemble Gemini contents including history turns
+    # Assemble Gemini contents including prior history turns
     gemini_contents = []
-    # Keep short history for genuine follow-ups; the current question can start a new topic.
+    # Keep short history for genuine follow-ups; avoid duplicating the current query.
     if history and isinstance(history, list):
-        recent_history = history[-6:]
+        recent_history = list(history[-6:])
+        trimmed_query = query.strip()
+        if recent_history:
+            last_turn = recent_history[-1]
+            last_role = (last_turn.get("role") or "").strip().lower()
+            last_text = (last_turn.get("text") or "").strip()
+            if last_role == "user" and last_text == trimmed_query:
+                recent_history = recent_history[:-1]
         for turn in recent_history:
             role = turn.get("role")
             text = turn.get("text", "").strip()
@@ -161,7 +159,7 @@ STUDENT'S QUESTION:
                     },
                     "generationConfig": {
                         "temperature": 0.7,
-                        "maxOutputTokens": 2048,
+                        "maxOutputTokens": 4096,
                     },
                 }
 
@@ -177,8 +175,13 @@ STUDENT'S QUESTION:
                     if not candidates:
                         raise ValueError("No candidate reply returned by Gemini.")
 
-                    reply_text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                    if not reply_text:
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    reply_text = "".join(
+                        part.get("text", "")
+                        for part in parts
+                        if isinstance(part, dict) and not part.get("thought")
+                    )
+                    if not reply_text.strip():
                         raise ValueError("Empty response text from Gemini.")
 
                     return {

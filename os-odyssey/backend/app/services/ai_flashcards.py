@@ -133,7 +133,12 @@ async def _generate_cards(prompt: str, file_bytes: bytes | None = None, mime_typ
                         candidates = data.get("candidates", [])
                         if not candidates:
                             raise ValueError("No candidates returned from Gemini API.")
-                        text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                        resp_parts = candidates[0].get("content", {}).get("parts", [])
+                        text = "".join(
+                            part.get("text", "")
+                            for part in resp_parts
+                            if isinstance(part, dict) and not part.get("thought")
+                        )
                         cards = _parse_cards(text)
                         logger.info("Generated %d flashcards using model '%s'", len(cards), model)
                         return cards

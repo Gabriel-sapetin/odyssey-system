@@ -47,33 +47,92 @@ class PdfQuizRequest(BaseModel):
     num_questions: int = Field(10, ge=4, le=20)
 
 
+async def _read_study_request(request: Request, max_file_bytes: int, max_content_chars: int, default_count: int, min_count: int, max_count: int):
+    """Parse either a raw application/pdf body or an application/json study payload."""
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type == "application/pdf":
+        pdf_bytes = bytearray()
+        async for chunk in request.stream():
+            pdf_bytes.extend(chunk)
+            if len(pdf_bytes) > max_file_bytes:
+                raise HTTPException(status_code=400, detail="PDF is too large (max 10MB).")
+        safe_title = clean(request.query_params.get("title", ""))[:200]
+        safe_topic = clean(request.query_params.get("topic", ""))[:200]
+        return {"mode": "pdf", "pdf_bytes": bytes(pdf_bytes), "title": safe_title, "topic": safe_topic, "count": default_count}
+
+    if content_type == "application/json":
+        raw_body = bytearray()
+        async for chunk in request.stream():
+            raw_body.extend(chunk)
+            if len(raw_body) > 256 * 1024:
+                raise HTTPException(status_code=413, detail="Source text is too large.")
+        try:
+            payload = json.loads(raw_body or b"{}")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise HTTPException(status_code=400, detail="Could not read the request body.")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Could not read the request body.")
+        safe_title = clean(str(payload.get("title") or ""))[:200]
+        safe_topic = clean(str(payload.get("topic") or ""))[:200]
+        safe_content = str(payload.get("content") or "").strip()[:max_content_chars]
+        raw_count = payload.get("num_cards") if "num_cards" in payload else payload.get("num_questions")
+        try:
+            count = min(max(int(raw_count or default_count), min_count), max_count)
+        except (TypeError, ValueError):
+            count = default_count
+        if len(safe_content) < 50:
+            raise HTTPException(status_code=400, detail="Please provide at least 50 characters of study material or attach a readable PDF.")
+        return {"mode": "json", "content": safe_content, "title": safe_title, "topic": safe_topic, "count": count}
+
+    raise HTTPException(status_code=415, detail="Send text as JSON or upload a PDF body.")
+
+
 @router.post("/quiz", status_code=status.HTTP_200_OK)
 @limiter.limit("5/minute")
 async def generate_pdf_quiz(
     request: Request,
-    body: PdfQuizRequest,
-    user=Depends(get_current_user),
+    user=Depends(get_optional_user),
 ):
-    """Generate an interactive multiple-choice quiz from extracted PDF text."""
-    from app.services.ai_quiz import generate_quiz_from_content
+    """Generate an interactive multiple-choice quiz from text JSON or a raw PDF body."""
+    from app.services.ai_quiz import generate_quiz_from_content, generate_quiz_from_file_bytes
 
     try:
-        questions = await generate_quiz_from_content(
-            content=body.content,
-            num_questions=body.num_questions,
-            module_title=(clean(body.title)[:200] or "Study quiz")
-            + (f" — focus: {clean(body.topic)[:200]}" if body.topic.strip() else ""),
-        )
+        default_count = int(request.query_params.get("num_questions", "10"))
+    except (TypeError, ValueError):
+        default_count = 10
+    default_count = min(max(default_count, 4), 20)
+
+    try:
+        parsed = await _read_study_request(request, 10 * 1024 * 1024, 15000, default_count, 4, 20)
+        safe_title = parsed["title"]
+        safe_topic = parsed["topic"]
+        module_title = (safe_title or "Study quiz") + (f" — focus: {safe_topic}" if safe_topic else "")
+
+        if parsed["mode"] == "pdf":
+            questions = await generate_quiz_from_file_bytes(
+                file_bytes=parsed["pdf_bytes"],
+                file_name=f"{safe_title or 'study-notes'}.pdf",
+                num_questions=parsed["count"],
+                module_title=module_title,
+            )
+        else:
+            questions = await generate_quiz_from_content(
+                content=parsed["content"],
+                num_questions=parsed["count"],
+                module_title=module_title,
+            )
         return {
             "status": "success",
-            "title": clean(body.title)[:200] or "Study quiz",
+            "title": safe_title or safe_topic or "Study quiz",
             "questions": questions,
             "count": len(questions),
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        logger.exception("PDF quiz generation failed for user %s", user.get("id"))
+        logger.exception("PDF quiz generation failed for user %s", (user or {}).get("id", "guest"))
         raise HTTPException(status_code=500, detail="Could not generate a quiz. Please try again.") from exc
 
 
@@ -139,7 +198,7 @@ async def chat_with_tutor(
 
 @router.post("/flashcards", status_code=status.HTTP_200_OK)
 @limiter.limit("5/minute")
-async def generate_flashcards(request: Request, user=Depends(get_current_user)):
+async def generate_flashcards(request: Request, user=Depends(get_optional_user)):
     """Generate cards from JSON text or a raw PDF body, without multipart parsing."""
     from app.services.ai_flashcards import (
         MAX_CONTENT_CHARS,
@@ -148,10 +207,6 @@ async def generate_flashcards(request: Request, user=Depends(get_current_user)):
         generate_flashcards_from_file_bytes,
     )
 
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    safe_title = ""
-    safe_topic = ""
-    safe_content = ""
     try:
         count = int(request.query_params.get("num_cards", "12"))
     except (TypeError, ValueError):
@@ -159,56 +214,30 @@ async def generate_flashcards(request: Request, user=Depends(get_current_user)):
     count = min(max(count, 6), 20)
 
     try:
-        if content_type == "application/pdf":
-            pdf_bytes = bytearray()
-            async for chunk in request.stream():
-                pdf_bytes.extend(chunk)
-                if len(pdf_bytes) > MAX_FILE_BYTES:
-                    raise HTTPException(status_code=400, detail="PDF is too large (max 10MB).")
-            safe_title = clean(request.query_params.get("title", ""))[:200]
-            safe_topic = clean(request.query_params.get("topic", ""))[:200]
-            file_name = f"{safe_title or 'study-notes'}.pdf"
+        parsed = await _read_study_request(request, MAX_FILE_BYTES, MAX_CONTENT_CHARS, count, 6, 20)
+        safe_title = parsed["title"]
+        safe_topic = parsed["topic"]
+
+        if parsed["mode"] == "pdf":
             cards = await generate_flashcards_from_file_bytes(
-                file_bytes=bytes(pdf_bytes),
-                file_name=file_name,
-                num_cards=count,
-                title=safe_title,
-                topic=safe_topic,
-            )
-        elif content_type == "application/json":
-            raw_body = bytearray()
-            async for chunk in request.stream():
-                raw_body.extend(chunk)
-                if len(raw_body) > 256 * 1024:
-                    raise HTTPException(status_code=413, detail="Flashcard source text is too large.")
-            try:
-                payload = json.loads(raw_body or b"{}")
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                raise HTTPException(status_code=400, detail="Could not read the flashcard request.")
-            if not isinstance(payload, dict):
-                raise HTTPException(status_code=400, detail="Could not read the flashcard request.")
-            safe_title = clean(str(payload.get("title") or ""))[:200]
-            safe_topic = clean(str(payload.get("topic") or ""))[:200]
-            safe_content = str(payload.get("content") or "").strip()[:MAX_CONTENT_CHARS]
-            try:
-                count = min(max(int(payload.get("num_cards") or 12), 6), 20)
-            except (TypeError, ValueError):
-                count = 12
-            if len(safe_content) < 50:
-                raise HTTPException(status_code=400, detail="The PDF needs at least 50 characters of readable text.")
-            cards = await generate_flashcards_from_content(
-                content=safe_content,
-                num_cards=count,
+                file_bytes=parsed["pdf_bytes"],
+                file_name=f"{safe_title or 'study-notes'}.pdf",
+                num_cards=parsed["count"],
                 title=safe_title,
                 topic=safe_topic,
             )
         else:
-            raise HTTPException(status_code=415, detail="Send readable PDF text as JSON or upload a PDF body.")
+            cards = await generate_flashcards_from_content(
+                content=parsed["content"],
+                num_cards=parsed["count"],
+                title=safe_title,
+                topic=safe_topic,
+            )
 
         deck_title = safe_title or safe_topic or "Study deck"
         logger.info(
             "User %s generated %d flashcards for '%s'",
-            user.get("id"),
+            (user or {}).get("id", "guest"),
             len(cards),
             deck_title,
         )

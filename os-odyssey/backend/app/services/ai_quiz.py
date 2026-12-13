@@ -23,12 +23,33 @@ _CACHED_MODELS: list[str] = []
 _LAST_DISCOVERY_TIME: float = 0.0
 
 DEFAULT_MODELS = [
-    "gemini-1.5-flash",
-    "gemini-2.0-flash",
+    "gemini-3-flash-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
     "gemini-flash-latest",
-    "gemini-1.5-flash-8b",
-    "gemini-1.5-pro",
 ]
+
+_NON_TEXT_MODEL_TOKENS = (
+    "-image",
+    "-tts",
+    "-live",
+    "transcribe",
+    "robotics",
+    "embedding",
+    "nano-banana",
+    "lyria",
+    "computer-use",
+    "deep-research",
+)
+
+
+def _is_usable_text_model(model_name: str) -> bool:
+    lower = model_name.lower()
+    return not any(token in lower for token in _NON_TEXT_MODEL_TOKENS)
 
 
 async def get_available_models(client: httpx.AsyncClient, api_key: str) -> list[str]:
@@ -53,15 +74,16 @@ async def get_available_models(client: httpx.AsyncClient, api_key: str) -> list[
                 methods = item.get("supportedGenerationMethods", [])
                 if "generateContent" in methods:
                     name = item.get("name", "").replace("models/", "").strip()
-                    if name:
+                    if name and _is_usable_text_model(name):
                         api_models.append(name)
 
             if api_models:
-                logger.info("Discovered %d models from Gemini API: %s", len(api_models), api_models[:6])
-                discovered_flash = [m for m in api_models if "flash" in m]
-                discovered_others = [m for m in api_models if "flash" not in m]
+                logger.info("Discovered %d text models from Gemini API: %s", len(api_models), api_models[:6])
+                preferred_live = [m for m in candidates if m in api_models]
+                discovered_flash = [m for m in api_models if "flash" in m and m not in preferred_live]
+                discovered_others = [m for m in api_models if "flash" not in m and m not in preferred_live]
 
-                combined = ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-flash-latest"] + discovered_flash + discovered_others + candidates
+                combined = preferred_live + discovered_flash + discovered_others
                 seen = set()
                 _CACHED_MODELS = [m for m in combined if not (m in seen or seen.add(m))]
                 _LAST_DISCOVERY_TIME = now
@@ -159,8 +181,13 @@ Example format:
                         if not candidates:
                             raise ValueError("No candidates returned from Gemini API.")
 
-                        text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                        if not text:
+                        resp_parts = candidates[0].get("content", {}).get("parts", [])
+                        text = "".join(
+                            part.get("text", "")
+                            for part in resp_parts
+                            if isinstance(part, dict) and not part.get("thought")
+                        )
+                        if not text.strip():
                             raise ValueError("Empty response text from Gemini API.")
 
                         # Clean up: strip markdown fences if present
@@ -350,8 +377,13 @@ Example format:
                         if not candidates:
                             raise ValueError("No candidates returned from Gemini API.")
 
-                        text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                        if not text:
+                        resp_parts = candidates[0].get("content", {}).get("parts", [])
+                        text = "".join(
+                            part.get("text", "")
+                            for part in resp_parts
+                            if isinstance(part, dict) and not part.get("thought")
+                        )
+                        if not text.strip():
                             raise ValueError("Empty response text from Gemini API.")
 
                         text = text.strip()
